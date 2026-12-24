@@ -1,0 +1,3 @@
+# Inference lab working notes
+Work only in this project unless asked. The student is learning inference from a computer architecture background. Explain each metric briefly, invite a prediction, then implement or review one small step. Follow the user's preferred level of hands-on help.
+Start with README.md and run `python -m unittest discover -s tests -v`. Preserve the offline demo. Keep model dependencies optional and select a backend after inspecting the actual machine. Label examples, measured values and estimates separately. Never present the synthetic trace as a benchmark. Document reproducibility and avoid uploading prompts or weights.
