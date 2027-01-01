@@ -11,7 +11,15 @@ import matplotlib.pyplot as plt
 
 def plot(results):
     rows = results["medians"]
-    if "threads" in rows[0]:
+    if "variant" in rows[0]:
+        group = "variant"
+        title = "CPU inference with precomputed output weights"
+        session = results["sessions"][0]
+        fixed = f"{session['threads']} threads  /  {results['traces'][0]['prompt_tokens']} input tokens"
+        model = session["model"]
+        labels = [r["variant"].capitalize() for r in rows]
+        repeats = rows[0]["requests"]
+    elif "threads" in rows[0]:
         group = "threads"
         title = "CPU inference by thread count"
         fixed = f"{results['traces'][0]['prompt_tokens']} input tokens"
@@ -29,8 +37,9 @@ def plot(results):
     fig.subplots_adjust(left=0.09, right=0.97, top=0.69, bottom=0.23, wspace=0.30)
     ink = "#172c41"
     fig.text(0.04, 0.89, title, fontsize=19, weight="bold", color=ink)
+    precision = "INT8 base" if group == "variant" else "INT8"
     fig.text(0.04, 0.80,
-             f"{model.split('/')[-1]}  /  INT8  /  {fixed}  /  "
+             f"{model.split('/')[-1]}  /  {precision}  /  {fixed}  /  "
              f"{results['output_tokens']} output tokens  /  tokenization excluded",
              color="#476077", fontsize=11)
     panels = [
@@ -61,7 +70,7 @@ def plot(results):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("results", type=Path, help="results.json from either experiment")
+    parser.add_argument("results", type=Path, help="results.json from a CPU experiment")
     path = parser.parse_args().results
     figure = plot(json.loads(path.read_text(encoding="utf-8")))
     output = path.with_name("comparison.png")

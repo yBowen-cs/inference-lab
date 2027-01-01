@@ -14,12 +14,13 @@ THREADS = (1, 2, 4, 8)
 ORDERS = [(1, 2, 8, 4), (2, 4, 1, 8), (4, 8, 2, 1), (8, 1, 4, 2)] * 2
 
 
-def prepare_worker(threads):
+def prepare_worker(threads, weights=None):
     """Each worker owns one model. Only its session persists across requests."""
     import first_trace as cpu
 
     global session, prompt_ids
-    session, tokenizer = cpu.load_backend(threads)
+    weights = weights or cpu.WEIGHTS
+    session, tokenizer = cpu.load_backend(threads, weights=weights)
     prompt_ids = build_prompts(lambda text: cpu.encode_prompt(tokenizer, text))[16]
     step, _ = cpu.new_request(session, prompt_ids)
     step()
@@ -27,7 +28,7 @@ def prepare_worker(threads):
     actual = session.get_session_options().intra_op_num_threads
     if actual != threads:
         raise RuntimeError(f"Requested {threads} threads, session reports {actual}.")
-    return cpu.settings(actual)
+    return cpu.settings(actual, weights=weights)
 
 
 def measure_worker():
@@ -56,6 +57,29 @@ def summarize_threads(traces):
     return rows
 
 
+def measure_blocks(group, configurations, orders):
+    """Keep one process per setting, with exactly one active request at a time."""
+    settings = []
+    traces = []
+    with ExitStack() as stack:
+        workers = {}
+        for label, options in configurations.items():
+            print(f"Loading and warming up {group}={label}", flush=True)
+            workers[label] = stack.enter_context(ProcessPoolExecutor(max_workers=1))
+            settings.append(workers[label].submit(prepare_worker, **options).result())
+
+        for block, order in enumerate(orders, 1):
+            for label in order:
+                # Wait before submitting the next request to avoid concurrent inference.
+                trace = workers[label].submit(measure_worker).result()
+                traces.append({"block": block, group: label, **trace})
+                m = trace["metrics"]
+                print(f"Round {block}/{len(orders)} | {group}={label} | "
+                      f"TTFT {m['ttft_ms']:.2f} ms | "
+                      f"decode {m['decode_tokens_per_s']:.2f} tokens/s", flush=True)
+    return settings, traces
+
+
 def main():
     import psutil
 
@@ -63,25 +87,7 @@ def main():
     folder = Path(__file__).parent / "runs" / f"threads-{stamp}"
     folder.mkdir(parents=True)
     print("Saving to", folder, flush=True)
-    settings = []
-    traces = []
-    with ExitStack() as stack:
-        workers = {}
-        for n in THREADS:
-            print(f"Loading and warming up {n} thread(s)", flush=True)
-            workers[n] = stack.enter_context(ProcessPoolExecutor(max_workers=1))
-            settings.append(workers[n].submit(prepare_worker, n).result())
-
-        for block, order in enumerate(ORDERS, 1):
-            for n in order:
-                # Wait before submitting the next request to avoid concurrent inference.
-                trace = workers[n].submit(measure_worker).result()
-                traces.append({"block": block, "threads": n, **trace})
-                m = trace["metrics"]
-                print(f"Round {block}/{len(ORDERS)} | threads {n} | "
-                      f"TTFT {m['ttft_ms']:.2f} ms | "
-                      f"decode {m['decode_tokens_per_s']:.2f} tokens/s", flush=True)
-
+    settings, traces = measure_blocks("threads", {n: {"threads": n} for n in THREADS}, ORDERS)
     results = {
         "sessions": settings, "psutil": psutil.__version__,
         "output_tokens": OUTPUT_TOKENS, "warmup_tokens_per_session": 2,

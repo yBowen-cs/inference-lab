@@ -23,12 +23,14 @@ from timing import record
 MODEL = "HuggingFaceTB/SmolLM2-135M-Instruct"
 REVISION = "12fd25f77366fa6b3b4b768ec3050bf629380bac"
 FOLDER = Path(__file__).parent / "models" / REVISION
+WEIGHTS = "model_int8.onnx"
+CACHED_WEIGHTS = "model_cached_head.onnx"
 PROMPT = "Count from one to ten."
 COUNT = 5
 THREADS = 4
 
 
-def load_backend(threads=THREADS, *, profile_prefix=None):
+def load_backend(threads=THREADS, *, weights=WEIGHTS, profile_prefix=None):
     """Load the CPU model and tokenizer once, independently of any request."""
     options = ort.SessionOptions()
     if threads < 1:
@@ -38,7 +40,7 @@ def load_backend(threads=THREADS, *, profile_prefix=None):
         options.enable_profiling = True
         options.profile_file_prefix = str(profile_prefix)
     session = ort.InferenceSession(
-        str(FOLDER / "model_int8.onnx"), options, providers=["CPUExecutionProvider"]
+        str(FOLDER / weights), options, providers=["CPUExecutionProvider"]
     )
     tokenizer = tokenizers.Tokenizer.from_file(str(FOLDER / "tokenizer.json"))
     return session, tokenizer
@@ -92,9 +94,9 @@ def measure_request(session, prompt_ids, count):
     }
 
 
-def settings(threads=THREADS):
+def settings(threads=THREADS, *, weights=WEIGHTS):
     return {
-        "model": MODEL, "revision": REVISION, "weights": "model_int8.onnx",
+        "model": MODEL, "revision": REVISION, "weights": weights,
         "device": "CPU", "threads": threads, "kv_dtype": "float32",
         "python": platform.python_version(), "onnxruntime": ort.__version__,
         "numpy": np.__version__, "tokenizers": tokenizers.__version__,

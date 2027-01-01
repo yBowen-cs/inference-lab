@@ -1,4 +1,5 @@
 """Profile CPU operator time separately from the thread scaling measurements."""
+import argparse
 import json
 from collections import Counter
 from pathlib import Path
@@ -24,9 +25,14 @@ def decode_kernel_us(events, decode_steps):
 def main():
     import first_trace as cpu
 
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cached", action="store_true", help="Profile the precomputed head.")
+    args = parser.parse_args()
+    weights = cpu.CACHED_WEIGHTS if args.cached else cpu.WEIGHTS
     folder = Path(__file__).parent / "runs"
     folder.mkdir(exist_ok=True)
-    session, tokenizer = cpu.load_backend(profile_prefix=folder / "decode")
+    prefix = "decode_cached" if args.cached else "decode"
+    session, tokenizer = cpu.load_backend(weights=weights, profile_prefix=folder / prefix)
     ids = build_prompts(lambda text: cpu.encode_prompt(tokenizer, text))[16]
     for count in (2, OUTPUT_TOKENS):
         step, _ = cpu.new_request(session, ids)
@@ -35,7 +41,7 @@ def main():
     path = Path(session.end_profiling())
     events = json.loads(path.read_text(encoding="utf-8"))
     durations = decode_kernel_us(events, OUTPUT_TOKENS - 1)
-    print(f"Top nodes by summed decode kernel time ({cpu.THREADS} threads)")
+    print(f"Top nodes by summed decode kernel time ({weights}, {cpu.THREADS} threads)")
     for node, duration in durations.most_common(5):
         print(f"{duration / durations.total():6.1%}  {node}")
     print("Saved", path)

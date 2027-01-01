@@ -117,3 +117,57 @@ dequantization node ran 31 times and took 32.7% of summed kernel time in
 one profile. This suggests testing whether reusing the converted weights
 saves time at an acceptable memory cost. The profile alone cannot explain
 why scaling flattened.
+
+## Milestone 3, step 2 — Precompute the output projection weights
+
+The model uses one quantized table in two places. The input lookup selects
+rows for the current token IDs. The output layer scores the entire vocabulary
+using the transposed table. In the original graph, each step converts that
+whole table to FP32 before multiplying.
+
+[cache_head.py](cache_head.py) computes the constant matrix once using
+`(Q.T.astype(float32) - zero_point) * scale`. It keeps the quantized input
+lookup and the per-request KV cache unchanged. The extra 576 × 49,152
+FP32 values occupy 108 MiB. Both ONNX files stay in the ignored model
+folder. The original remains the default for all earlier experiments.
+
+After [CPU setup](FIRST_TRACE.md), run these commands from PowerShell.
+Use the plotting environment from Milestone 2 for the final command.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install onnx==1.19.1 psutil==7.0.0
+.\.venv\Scripts\python.exe cache_head.py
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe cache_benchmark.py
+.\.venv\Scripts\python.exe profile_decode.py
+.\.venv\Scripts\python.exe profile_decode.py --cached
+$run = Get-ChildItem runs -Directory -Filter 'cache-*' | Sort-Object Name -Descending | Select-Object -First 1
+python plot_results.py (Join-Path $run.FullName 'results.json')
+```
+
+[cache_benchmark.py](cache_benchmark.py) alternates which model runs first
+in ten pairs. Each model gets its own four-thread process and two warmup
+tokens. Each request uses the same 16-token input, an empty KV cache and
+32 greedy output IDs. Build time, loading, warmup, tokenization, memory
+sampling and profiling are outside the timer. The two profile commands
+write separate ONNX Runtime traces under `runs/`.
+
+### Measured on the i9-13900H
+
+| Model | Median TTFT (ms) | Median decode (tokens/s) | Median end to end (tokens/s) | Median worker RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 78.63 | 23.62 | 22.81 | 461.2 |
+| Cached output weights | 47.83 | 37.28 | 35.20 | 541.7 |
+
+The cached model decoded faster in 9 of 10 pairs. The ratio of the two
+median rates was 1.58×. Computing a speedup within each pair first gave
+a median of 1.62×. Resident memory after a request rose by 80.5 MiB.
+All 20 outputs matched token for token. Both versions failed the counting
+task, so this checks consistency on one input only.
+
+In separate profiles, the full-table conversion ran 31 times during the
+original's 31 decode steps and zero times with cached weights. The earlier
+1 / (1 − 0.327) ≈ 1.49× estimate assumes all other work stays constant
+and uses the share of summed profiled kernel time. The benchmark measures
+elapsed time in separate, unprofiled requests. Its speedup can differ from
+that estimate.
