@@ -23,20 +23,31 @@ from timing import record
 MODEL = "HuggingFaceTB/SmolLM2-135M-Instruct"
 REVISION = "12fd25f77366fa6b3b4b768ec3050bf629380bac"
 FOLDER = Path(__file__).parent / "models" / REVISION
-PROMPT = "<|im_start|>user\nCount from one to ten.<|im_end|>\n<|im_start|>assistant\n"
+PROMPT = "Count from one to ten."
 COUNT = 5
 THREADS = 4
 
 
-def prepare():
+def load_backend(threads=THREADS, *, profile_prefix=None):
+    """Load the CPU model and tokenizer once, independently of any request."""
     options = ort.SessionOptions()
-    options.intra_op_num_threads = THREADS
+    if threads < 1:
+        raise ValueError("Use an explicit positive thread count.")
+    options.intra_op_num_threads = threads
+    if profile_prefix is not None:
+        options.enable_profiling = True
+        options.profile_file_prefix = str(profile_prefix)
     session = ort.InferenceSession(
         str(FOLDER / "model_int8.onnx"), options, providers=["CPUExecutionProvider"]
     )
     tokenizer = tokenizers.Tokenizer.from_file(str(FOLDER / "tokenizer.json"))
-    prompt_ids = tokenizer.encode(PROMPT, add_special_tokens=False).ids
-    return session, prompt_ids
+    return session, tokenizer
+
+
+def encode_prompt(tokenizer, message):
+    """Count the chat markers as input tokens, just as the model sees them."""
+    prompt = f"<|im_start|>user\n{message}<|im_end|>\n<|im_start|>assistant\n"
+    return tokenizer.encode(prompt, add_special_tokens=False).ids
 
 
 def new_request(session, prompt_ids):
@@ -69,33 +80,43 @@ def new_request(session, prompt_ids):
     return next_token, generated
 
 
+def measure_request(session, prompt_ids, count):
+    """Start with a fresh KV cache and time only the generated tokens."""
+    next_token, generated = new_request(session, prompt_ids)
+    arrivals = record(next_token, count)
+    if len(generated) != count or len(arrivals) != count:
+        raise ValueError(f"Expected {count} generated IDs and timestamps.")
+    return {
+        "prompt_tokens": len(prompt_ids), "output_ids": generated,
+        "arrivals_ms": arrivals, "metrics": asdict(summarize(arrivals)),
+    }
+
+
+def settings(threads=THREADS):
+    return {
+        "model": MODEL, "revision": REVISION, "weights": "model_int8.onnx",
+        "device": "CPU", "threads": threads, "kv_dtype": "float32",
+        "python": platform.python_version(), "onnxruntime": ort.__version__,
+        "numpy": np.__version__, "tokenizers": tokenizers.__version__,
+        "batch_size": 1, "tokenization_included": False,
+        "decoding": "greedy, fixed length",
+    }
+
+
 def main():
-    session, prompt_ids = prepare()
+    session, tokenizer = load_backend()
+    prompt_ids = encode_prompt(tokenizer, PROMPT)
     warmup, _ = new_request(session, prompt_ids)
     warmup()
     warmup()
 
-    next_token, generated = new_request(session, prompt_ids)
-    arrivals = record(next_token, COUNT)
-    if len(generated) != COUNT or len(arrivals) != COUNT:
-        raise ValueError("Expected exactly five generated IDs and five timestamps.")
-    metrics = summarize(arrivals)
-
-    trace = {
-        "model": MODEL, "revision": REVISION, "weights": "model_int8.onnx",
-        "device": "CPU", "threads": THREADS, "kv_dtype": "float32",
-        "python": platform.python_version(), "onnxruntime": ort.__version__,
-        "numpy": np.__version__, "tokenizers": tokenizers.__version__,
-        "batch_size": 1, "prompt_tokens": len(prompt_ids), "tokenization_included": False,
-        "warmup_tokens": 2, "decoding": "greedy, fixed length", "output_ids": generated,
-        "arrivals_ms": arrivals, "metrics": asdict(metrics),
-    }
+    trace = {**settings(), "warmup_tokens": 2, **measure_request(session, prompt_ids, COUNT)}
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     path = Path(__file__).parent / "runs" / f"cpu-{stamp}.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(trace, indent=2) + "\n", encoding="utf-8")
-    print("Measured CPU arrivals (ms)", arrivals)
-    print(metrics)
+    print("Measured CPU arrivals (ms)", trace["arrivals_ms"])
+    print(trace["metrics"])
     print("Saved", path)
 
 
